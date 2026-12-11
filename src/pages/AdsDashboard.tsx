@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { format, subDays } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
@@ -41,6 +41,18 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
 import { buildAdsReportText } from '@/lib/adsReportText';
+import {
+  changeTone,
+  computeChange,
+  formatChangeShort,
+  formatRange,
+  getComparisonRanges,
+  hasDelivery,
+  rangeLengthDays,
+  type MetricKey,
+} from '@/lib/adsComparison';
+import { Switch } from '@/components/ui/switch';
+import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
@@ -181,7 +193,17 @@ export default function AdsDashboard() {
   const [shareOpen, setShareOpen] = useState(false);
   const [shareText, setShareText] = useState('');
   const [copied, setCopied] = useState(false);
+  const [compareEnabled, setCompareEnabled] = useState(true);
+  const [previousAccount, setPreviousAccount] = useState<Metrics | null>(null);
+  const [previousError, setPreviousError] = useState(false);
+  const requestIdRef = useRef(0);
   const { toast } = useToast();
+
+  const ranges = useMemo(
+    () => getComparisonRanges(preset, customRange),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [preset, customRange.from, customRange.to],
+  );
 
   useEffect(() => {
     const loadClients = async () => {
@@ -207,8 +229,11 @@ export default function AdsDashboard() {
 
   const fetchInsights = async () => {
     if (!clientId) return;
+    const requestId = ++requestIdRef.current;
     setLoading(true);
     setError(null);
+    setPreviousAccount(null);
+    setPreviousError(false);
     try {
       const body: Record<string, unknown> = { client_id: clientId };
       if (preset === 'custom' && customRange.from && customRange.to) {
@@ -219,22 +244,49 @@ export default function AdsDashboard() {
       }
       if (campaignId !== '__all__') body.campaign_id = campaignId;
 
+      // Período anterior de mesma duração, buscado em paralelo (não trava o dashboard se falhar)
+      const previousRequest = ranges
+        ? supabase.functions.invoke('meta-ads-insights', {
+            body: {
+              client_id: clientId,
+              since: format(ranges.previous.since, 'yyyy-MM-dd'),
+              until: format(ranges.previous.until, 'yyyy-MM-dd'),
+              ...(campaignId !== '__all__' ? { campaign_id: campaignId } : {}),
+            },
+          })
+        : null;
+
       const { data, error: fnError } = await supabase.functions.invoke('meta-ads-insights', { body });
       if (fnError) throw fnError;
       if (!data?.success) throw new Error(data?.error || 'Erro ao buscar dados da Meta');
+
+      if (requestId !== requestIdRef.current) return; // filtro mudou no meio da busca
+
+      if (previousRequest) {
+        previousRequest
+          .then(({ data: prevData, error: prevError }) => {
+            if (prevError || !prevData?.success) throw prevError || new Error(prevData?.error);
+            if (requestId === requestIdRef.current) setPreviousAccount(prevData.account);
+          })
+          .catch(() => {
+            if (requestId === requestIdRef.current) setPreviousError(true);
+          });
+      }
 
       setAccount(data.account);
       setCampaigns(data.campaigns || []);
       setSeries(data.timeseries || []);
       setBestCreative(data.best_creative || null);
     } catch (err: any) {
+      if (requestId !== requestIdRef.current) return;
       setError(err.message || 'Não foi possível buscar os dados da Meta agora.');
       setAccount(null);
+      setPreviousAccount(null);
       setCampaigns([]);
       setSeries([]);
       setBestCreative(null);
     } finally {
-      setLoading(false);
+      if (requestId === requestIdRef.current) setLoading(false);
     }
   };
 
@@ -274,7 +326,22 @@ export default function AdsDashboard() {
 
   const periodLabel = account?.period_start && account?.period_end
     ? `${format(new Date(account.period_start + 'T00:00:00'), 'dd/MM/yy')} a ${format(new Date(account.period_end + 'T00:00:00'), 'dd/MM/yy')}`
-    : null;
+    : ranges
+      ? formatRange(ranges.current)
+      : null;
+
+  const previousLabel = ranges ? formatRange(ranges.previous) : null;
+  const isWeek = ranges ? rangeLengthDays(ranges.current) === 7 : false;
+  const comparisonActive = compareEnabled && !!previousAccount;
+
+  const deltaFor = (key: MetricKey, formatValue: (v: number | null) => string) => {
+    if (!comparisonActive || !previousAccount || !account) return undefined;
+    if (!hasDelivery(previousAccount)) return undefined;
+    const change = computeChange(account[key], previousAccount[key]);
+    const text = formatChangeShort(change);
+    if (!text) return undefined;
+    return { text, tone: changeTone(key, change), previous: formatValue(previousAccount[key]) };
+  };
 
   const openShare = () => {
     if (!account) return;
@@ -286,6 +353,10 @@ export default function AdsDashboard() {
         account,
         campaigns: sortedCampaigns,
         bestCreative,
+        comparison:
+          comparisonActive && previousAccount && previousLabel
+            ? { previous: previousAccount, previousPeriodLabel: previousLabel, isWeek }
+            : null,
       }),
     );
     setCopied(false);
@@ -433,6 +504,16 @@ export default function AdsDashboard() {
               Limpar filtro de campanha
             </Button>
           )}
+
+          <div className="flex items-center gap-2 ml-auto">
+            <Switch id="compare-previous" checked={compareEnabled} onCheckedChange={setCompareEnabled} />
+            <Label htmlFor="compare-previous" className="text-sm cursor-pointer">
+              Comparar com período anterior
+              {compareEnabled && previousLabel && (
+                <span className="block text-xs text-muted-foreground font-normal">{previousLabel}</span>
+              )}
+            </Label>
+          </div>
         </CardContent>
       </Card>
 
@@ -460,20 +541,36 @@ export default function AdsDashboard() {
 
       {account && (
         <>
+          {compareEnabled && previousError && (
+            <p className="text-xs text-muted-foreground">
+              Não foi possível buscar o período anterior agora. Os números atuais continuam corretos; clique em Atualizar para tentar de novo.
+            </p>
+          )}
+          {comparisonActive && previousAccount && !hasDelivery(previousAccount) && (
+            <p className="text-xs text-muted-foreground">
+              Sem veiculação no período anterior ({previousLabel}), então não há comparação para mostrar.
+            </p>
+          )}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Kpi label="Investimento" value={formatCurrency(account.investimento)} icon={DollarSign} />
-            <Kpi label="Impressões" value={formatNumber(account.impressoes)} icon={Eye} />
-            <Kpi label="Alcance" value={formatNumber(account.alcance)} icon={Users} />
-            <Kpi label="Frequência" value={formatNumber(account.frequencia, 2)} icon={Repeat} />
-            <Kpi label="CPM" value={formatCurrency(account.cpm)} />
-            <Kpi label="CPC" value={formatCurrency(account.cpc)} icon={MousePointerClick} />
-            <Kpi label="CTR" value={account.ctr !== null ? `${formatNumber(account.ctr, 2)}%` : '—'} />
+            <Kpi label="Investimento" value={formatCurrency(account.investimento)} icon={DollarSign} delta={deltaFor('investimento', formatCurrency)} />
+            <Kpi label="Impressões" value={formatNumber(account.impressoes)} icon={Eye} delta={deltaFor('impressoes', formatNumber)} />
+            <Kpi label="Alcance" value={formatNumber(account.alcance)} icon={Users} delta={deltaFor('alcance', formatNumber)} />
+            <Kpi label="Frequência" value={formatNumber(account.frequencia, 2)} icon={Repeat} delta={deltaFor('frequencia', (v) => formatNumber(v, 2))} />
+            <Kpi label="CPM" value={formatCurrency(account.cpm)} delta={deltaFor('cpm', formatCurrency)} />
+            <Kpi label="CPC" value={formatCurrency(account.cpc)} icon={MousePointerClick} delta={deltaFor('cpc', formatCurrency)} />
+            <Kpi
+              label="CTR"
+              value={account.ctr !== null ? `${formatNumber(account.ctr, 2)}%` : '—'}
+              delta={deltaFor('ctr', (v) => (v !== null ? `${formatNumber(v, 2)}%` : '—'))}
+            />
             <Kpi
               label={account.resultado_label}
               value={formatNumber(account.resultado)}
               hint={`Custo por resultado: ${formatCurrency(account.custo_por_resultado)}`}
               icon={Target}
               highlight
+              delta={deltaFor('resultado', formatNumber)}
+              hintDelta={deltaFor('custo_por_resultado', formatCurrency)}
             />
           </div>
 
@@ -745,18 +842,39 @@ function MiniStat({ label, value }: { label: string; value: string }) {
   );
 }
 
+type KpiDelta = { text: string; tone: 'good' | 'bad' | 'neutral'; previous: string };
+
+const DELTA_TONE_CLASS: Record<KpiDelta['tone'], string> = {
+  good: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+  bad: 'bg-red-500/10 text-red-600 dark:text-red-400',
+  neutral: 'bg-muted text-muted-foreground',
+};
+
+function DeltaBadge({ delta }: { delta: KpiDelta }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs">
+      <span className={`rounded px-1.5 py-0.5 font-medium ${DELTA_TONE_CLASS[delta.tone]}`}>{delta.text}</span>
+      <span className="text-muted-foreground">antes: {delta.previous}</span>
+    </span>
+  );
+}
+
 function Kpi({
   label,
   value,
   hint,
   icon: Icon,
   highlight,
+  delta,
+  hintDelta,
 }: {
   label: string;
   value: string;
   hint?: string;
   icon?: React.ElementType;
   highlight?: boolean;
+  delta?: KpiDelta;
+  hintDelta?: KpiDelta;
 }) {
   return (
     <Card className={highlight ? 'border-primary/40' : undefined}>
@@ -766,7 +884,17 @@ function Kpi({
           {label}
         </div>
         <p className="text-2xl font-semibold mt-1">{value}</p>
+        {delta && (
+          <div className="mt-1">
+            <DeltaBadge delta={delta} />
+          </div>
+        )}
         {hint && <p className="text-xs text-muted-foreground mt-1">{hint}</p>}
+        {hintDelta && (
+          <div className="mt-1">
+            <DeltaBadge delta={hintDelta} />
+          </div>
+        )}
       </CardContent>
     </Card>
   );

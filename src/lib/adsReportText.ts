@@ -1,4 +1,11 @@
 // Gera o relatório de anúncios em texto formatado para WhatsApp (*negrito*, _itálico_ e emojis).
+import {
+  buildComparisonSummary,
+  computeChange,
+  formatChangeShort,
+  hasDelivery,
+  type MetricKey,
+} from '@/lib/adsComparison';
 
 type ReportMetrics = {
   investimento: number;
@@ -41,6 +48,12 @@ type ReportInput = {
   account: ReportMetrics;
   campaigns: ReportCampaign[];
   bestCreative: ReportCreative | null;
+  /** Métricas do período anterior de mesma duração (opcional) */
+  comparison?: {
+    previous: ReportMetrics;
+    previousPeriodLabel: string;
+    isWeek: boolean;
+  } | null;
 };
 
 const SEPARATOR = '━━━━━━━━━━━━━━━';
@@ -98,13 +111,26 @@ export function buildAdsReportText({
   account,
   campaigns,
   bestCreative,
+  comparison,
 }: ReportInput): string {
   const resultLabel = account.resultado_label || 'Resultados';
   const lines: string[] = [];
+  const previous = comparison && hasDelivery(comparison.previous) ? comparison.previous : null;
+
+  // Acrescenta "(▲ 18% vs. 10.570)" depois do valor quando há período anterior para comparar
+  const withChange = (key: MetricKey, value: string, format: (v: number | null) => string) => {
+    if (!previous) return value;
+    const short = formatChangeShort(computeChange(account[key], previous[key]));
+    if (!short) return value;
+    return `${value} (${short} vs. ${format(previous[key])})`;
+  };
+  const n0 = (v: number | null) => num(v);
+  const n2 = (v: number | null) => num(v, 2);
 
   lines.push(`📊 *RELATÓRIO DE ANÚNCIOS*`);
   lines.push(`🏢 *${clientName}*`);
   if (periodLabel) lines.push(`🗓️ Período: ${periodLabel}`);
+  if (comparison) lines.push(`🔄 Comparado com: ${comparison.previousPeriodLabel}`);
   if (campaignName) lines.push(`📌 Campanha: ${campaignName}`);
   lines.push('');
   lines.push(`Olá! 👋 Segue o resumo dos resultados das campanhas no Facebook e Instagram:`);
@@ -113,42 +139,42 @@ export function buildAdsReportText({
   lines.push(SEPARATOR);
   lines.push(`🎯 *RESULTADO PRINCIPAL*`);
   lines.push(SEPARATOR);
-  lines.push(metric('✅', resultLabel, num(account.resultado), 'O principal objetivo das campanhas, o que realmente importa.'));
+  lines.push(metric('✅', resultLabel, withChange('resultado', num(account.resultado), n0), 'O principal objetivo das campanhas, o que realmente importa.'));
   lines.push('');
   lines.push(
     metric(
       '🏷️',
       'Custo por resultado',
-      money(account.custo_por_resultado),
+      withChange('custo_por_resultado', money(account.custo_por_resultado), money),
       'Quanto custou, em média, cada resultado. Quanto menor, melhor.',
     ),
   );
   lines.push('');
-  lines.push(metric('💰', 'Investimento', money(account.investimento), 'Valor total investido nos anúncios no período.'));
+  lines.push(metric('💰', 'Investimento', withChange('investimento', money(account.investimento), money), 'Valor total investido nos anúncios no período.'));
   lines.push('');
 
   lines.push(SEPARATOR);
   lines.push(`📣 *ALCANCE E VISIBILIDADE*`);
   lines.push(SEPARATOR);
-  lines.push(metric('👥', 'Alcance', num(account.alcance), 'Quantas pessoas diferentes viram os anúncios.'));
+  lines.push(metric('👥', 'Alcance', withChange('alcance', num(account.alcance), n0), 'Quantas pessoas diferentes viram os anúncios.'));
   lines.push('');
-  lines.push(metric('👀', 'Impressões', num(account.impressoes), 'Quantas vezes os anúncios apareceram na tela.'));
+  lines.push(metric('👀', 'Impressões', withChange('impressoes', num(account.impressoes), n0), 'Quantas vezes os anúncios apareceram na tela.'));
   lines.push('');
-  lines.push(metric('🔁', 'Frequência', num(account.frequencia, 2), 'Média de vezes que cada pessoa viu o anúncio.'));
+  lines.push(metric('🔁', 'Frequência', withChange('frequencia', num(account.frequencia, 2), n2), 'Média de vezes que cada pessoa viu o anúncio.'));
   lines.push('');
-  lines.push(metric('📢', 'CPM', money(account.cpm), 'Custo para o anúncio aparecer 1.000 vezes.'));
+  lines.push(metric('📢', 'CPM', withChange('cpm', money(account.cpm), money), 'Custo para o anúncio aparecer 1.000 vezes.'));
   lines.push('');
 
   lines.push(SEPARATOR);
   lines.push(`🖱️ *INTERESSE DO PÚBLICO*`);
   lines.push(SEPARATOR);
-  lines.push(metric('👆', 'Cliques', num(account.cliques), 'Quantas vezes as pessoas clicaram nos anúncios.'));
+  lines.push(metric('👆', 'Cliques', withChange('cliques', num(account.cliques), n0), 'Quantas vezes as pessoas clicaram nos anúncios.'));
   lines.push('');
   lines.push(
-    metric('📈', 'CTR (taxa de cliques)', pct(account.ctr), 'De cada 100 pessoas que viram, quantas clicaram. Quanto maior, mais o anúncio chama atenção.'),
+    metric('📈', 'CTR (taxa de cliques)', withChange('ctr', pct(account.ctr), pct), 'De cada 100 pessoas que viram, quantas clicaram. Quanto maior, mais o anúncio chama atenção.'),
   );
   lines.push('');
-  lines.push(metric('💸', 'CPC', money(account.cpc), 'Custo médio de cada clique.'));
+  lines.push(metric('💸', 'CPC', withChange('cpc', money(account.cpc), money), 'Custo médio de cada clique.'));
   lines.push('');
 
   if (bestCreative) {
@@ -181,6 +207,14 @@ export function buildAdsReportText({
       lines.push(`▫️ *${c.name}*`);
       lines.push(`   ${money(c.investimento)} investidos · ${num(c.resultado)} ${c.resultado_label.toLowerCase()} · ${money(c.custo_por_resultado)} cada`);
     });
+    lines.push('');
+  }
+
+  if (comparison) {
+    lines.push(SEPARATOR);
+    lines.push(`📊 *RESUMO ${comparison.isWeek ? 'DA SEMANA' : 'DO PERÍODO'}*`);
+    lines.push(SEPARATOR);
+    lines.push(buildComparisonSummary(account, comparison.previous, comparison.isWeek));
     lines.push('');
   }
 

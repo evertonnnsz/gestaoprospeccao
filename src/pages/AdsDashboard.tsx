@@ -210,6 +210,7 @@ export default function AdsDashboard() {
       const { data } = await supabase
         .from('clients')
         .select('id, meta_ads_account_id, lead:leads(company_name)')
+        .eq('status', 'active') // só clientes ativos (sem churn nem pausados)
         .not('meta_ads_account_id', 'is', null);
 
       const options = (data || [])
@@ -222,7 +223,10 @@ export default function AdsDashboard() {
         .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
 
       setClients(options);
-      setClientId((current) => current || options[0]?.id || '');
+      // Se o link apontava para um cliente que não está mais ativo, abre o primeiro ativo
+      setClientId((current) =>
+        current && options.some((option) => option.id === current) ? current : options[0]?.id || '',
+      );
     };
     loadClients();
   }, []);
@@ -520,7 +524,7 @@ export default function AdsDashboard() {
       {!clientId && (
         <Card>
           <CardContent className="pt-6 text-sm text-muted-foreground">
-            Nenhum cliente com conta de anúncios da Meta cadastrada. Informe o ID da conta no cadastro do cliente.
+            Nenhum cliente ativo com conta de anúncios da Meta cadastrada. Informe o ID da conta no cadastro do cliente.
           </CardContent>
         </Card>
       )}

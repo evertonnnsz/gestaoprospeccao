@@ -1,7 +1,7 @@
 // Gera o relatório de anúncios em texto formatado para WhatsApp (*negrito*, _itálico_ e emojis).
 import {
   buildComparisonSummary,
-  computeChange,
+  compareMetric,
   formatChangeShort,
   hasDelivery,
   type MetricKey,
@@ -120,7 +120,7 @@ export function buildAdsReportText({
   // Acrescenta "(▲ 18% vs. 10.570)" depois do valor quando há período anterior para comparar
   const withChange = (key: MetricKey, value: string, format: (v: number | null) => string) => {
     if (!previous) return value;
-    const short = formatChangeShort(computeChange(account[key], previous[key]));
+    const short = formatChangeShort(compareMetric(key, account, previous));
     if (!short) return value;
     return `${value} (${short} vs. ${format(previous[key])})`;
   };

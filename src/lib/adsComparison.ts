@@ -124,6 +124,18 @@ export function formatChangeShort(change: Change): string | null {
   return `${change.value > 0 ? '▲' : '▼'} ${formatPct(change.value)}`;
 }
 
+/** Resultados só são comparáveis quando medem a mesma coisa (ex.: conversas x conversas). */
+export const sameResultType = (a?: ComparableMetrics | null, b?: ComparableMetrics | null) =>
+  !!a && !!b && (a.resultado_label || '') === (b.resultado_label || '');
+
+const RESULT_KEYS: MetricKey[] = ['resultado', 'custo_por_resultado'];
+
+/** Variação de uma métrica, ou "sem base" quando o tipo de resultado mudou entre os períodos. */
+export function compareMetric(key: MetricKey, current: ComparableMetrics, previous: ComparableMetrics): Change {
+  if (RESULT_KEYS.includes(key) && !sameResultType(current, previous)) return { kind: 'none' };
+  return computeChange(current[key], previous[key]);
+}
+
 export const hasDelivery = (m?: ComparableMetrics | null) => !!m && (m.investimento > 0 || m.impressoes > 0);
 
 // ---------- Resumo em texto ----------
@@ -177,7 +189,11 @@ export function buildComparisonSummary(
   const label = (current.resultado_label || 'resultados').toLowerCase();
 
   // 1. Resultado principal e custo
-  if (current.resultado !== null) {
+  if (current.resultado !== null && !sameResultType(current, previous)) {
+    sentences.push(
+      `${now} tivemos *${num(current.resultado)} ${label}* (${money(current.custo_por_resultado)} cada). ${isWeek ? 'Na semana anterior' : 'No período anterior'} as campanhas tinham outro objetivo, então esse número não é comparado diretamente.`,
+    );
+  } else if (current.resultado !== null) {
     const r = computeChange(current.resultado, previous.resultado);
     let s = `${now} tivemos *${num(current.resultado)} ${label}*`;
     if (r.kind === 'pct') {

@@ -43,7 +43,7 @@ import { useToast } from '@/hooks/use-toast';
 import { buildAdsReportText } from '@/lib/adsReportText';
 import {
   changeTone,
-  computeChange,
+  compareMetric,
   formatChangeShort,
   formatRange,
   getComparisonRanges,
@@ -337,7 +337,7 @@ export default function AdsDashboard() {
   const deltaFor = (key: MetricKey, formatValue: (v: number | null) => string) => {
     if (!comparisonActive || !previousAccount || !account) return undefined;
     if (!hasDelivery(previousAccount)) return undefined;
-    const change = computeChange(account[key], previousAccount[key]);
+    const change = compareMetric(key, account, previousAccount);
     const text = formatChangeShort(change);
     if (!text) return undefined;
     return { text, tone: changeTone(key, change), previous: formatValue(previousAccount[key]) };
